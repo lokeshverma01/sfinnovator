@@ -3,7 +3,8 @@
  * Applied to code blocks in blog posts. Tuned to match the site's dark code
  * surface in both themes (code blocks stay dark for readability).
  *
- * Imported by BlogPost layout only (not global) so non-post pages stay lean.
+ * Imported by src/components/ui/CodeBlock.astro, which BaseLayout mounts on
+ * every page, so code blocks look the same everywhere.
  */
 
 pre[class*='language-'],

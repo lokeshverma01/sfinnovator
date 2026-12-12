@@ -15,6 +15,11 @@
 4. **Secure & accessible by default.** No hardcoded secrets; semantic HTML; keyboard-
    reachable interactive elements.
 5. **Document in the same commit.** Code change → update the relevant `docs/` file too.
+6. **Cost-aware, reusable, scalable.** Before building, weigh the cost of the change:
+   effort (files touched), runtime (KB shipped per page, per-page JS work, build time)
+   and upkeep. Prefer one shared component mounted in a layout over per-page copies
+   (e.g. `CodeBlock.astro` in BaseLayout). Choose a one-off only when it is genuinely
+   used once and cheaper, and say why in the PR.
 
 ## Component rules
 
@@ -48,6 +53,9 @@
 - Arbitrary values (`text-[15px]`, `rounded-[14px]`) are fine to match the design spec,
   but prefer the scale when it fits.
 - Respect `prefers-reduced-motion` (already handled globally in `global.css`).
+- **Code blocks are owned by `components/ui/CodeBlock.astro`** (mounted in BaseLayout,
+  styled by `code-block.css`). Any new page or layout must render inside BaseLayout to
+  get the same toolbar + stateful copy button; don't build a second copy button.
 
 ## TypeScript
 
@@ -73,6 +81,7 @@
 ## Definition of done (per change)
 
 - [ ] `npm run build` passes with no new warnings.
+- [ ] Cost noted (effort · KB shipped · upkeep) and reuse considered: shared component, not a copy.
 - [ ] Works in **both** light and dark themes.
 - [ ] Responsive (checked at mobile width).
 - [ ] Uses tokens/constants — no hardcoded colours or site strings.
