@@ -33,11 +33,12 @@ claudeterminal/
 │   │
 │   ├── lib/                      # posts.ts, portfolio.ts, series.ts (queries+visibility),
 │   │                             #   seo.ts, readingTime.ts, solution.ts, themeScript.mjs
-│   ├── styles/                   # global.css (tokens, badges, callouts, prose), prism.css
+│   ├── styles/                   # global.css (tokens, badges, callouts, prose), prism.css,
+│   │                             #   code-block.css (code toolbar + copy button)
 │   ├── layouts/                  # BaseLayout, BlogListing, BlogPost
 │   │
 │   ├── components/
-│   │   ├── ui/                   # Container, ThemeToggle
+│   │   ├── ui/                   # Container, ThemeToggle, CodeBlock
 │   │   ├── layout/               # Header, Footer
 │   │   ├── sections/             # Hero, Features, LatestPosts, FeaturedWork (homepage)
 │   │   ├── blog/                 # Badge, Callout, PostMeta, PostCard, FilterTabs,
@@ -78,7 +79,7 @@ Each entry: **Path · Purpose · Props · Depends on · Used by · Notes.**
 - **Props** (all optional — see `SeoInput` in `lib/seo.ts`): `title`, `description`,
   `image`, `type` (`'website' | 'article'`), `noindex`.
 - **Depends on:** `lib/seo.ts`, `lib/themeScript.mjs`, `consts.ts`, `Header`, `Footer`,
-  `styles/global.css`.
+  `CodeBlock`, `styles/global.css`.
 - **Used by:** every page.
 - **Notes:** renders the inline theme script from `lib/themeScript.mjs` via `set:html`;
   its CSP hash is derived from the same source in `astro.config.mjs`.
@@ -90,6 +91,23 @@ Each entry: **Path · Purpose · Props · Depends on · Used by · Notes.**
 - **Props:** `class?` (extra classes, appended).
 - **Used by:** Header, Footer, Hero, Features, LatestPosts, page bodies.
 - **Notes:** the one place to change the site's content width.
+
+### `CodeBlock.astro`
+
+- **Path:** `src/components/ui/CodeBlock.astro` (styles: `src/styles/code-block.css` + `prism.css`)
+- **Purpose:** The one site-wide code block treatment. Wraps every
+  `pre[class*='language-']` (and any `.prose pre`) in a `.code-block` with a navy
+  toolbar: fence language on the left (hidden for `plaintext`/`text`), a stateful copy
+  button on the right (copy icon behind a thin blue divider).
+- **Click behaviour** (modelled on `lightning-button-stateful`): off → copy icon,
+  `aria-pressed="false"`; on → check icon + "Copied" in brand blue `#0176d3`,
+  `aria-pressed="true"`, for 2 s, then resets. Clipboard blocked → "Press Ctrl+C".
+  An `sr-only` live region announces the result.
+- **Props:** none. **Mounted once in `BaseLayout`** — every page gets it, including
+  future layouts that use BaseLayout.
+- **Notes:** idempotent (never wraps a block twice). Bundled script → auto-hashed for
+  CSP; class-based styling only. **Never add per-post or per-layout copy buttons** and
+  never re-import `prism.css` elsewhere — change the look here, and it changes everywhere.
 
 ### `ThemeToggle.astro`
 

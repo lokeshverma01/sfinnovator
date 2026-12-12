@@ -1,0 +1,651 @@
+---
+type: implementation
+title: 'Block GraphQL API for Guest Users: what it does and how to turn it on safely'
+description: "Salesforce's new guest GraphQL block, tested on live Experience Cloud sites: what breaks, what doesn't, how to find hidden usage, and a safe rollout plan."
+publishedAt: 2026-12-12
+difficulty: Intermediate
+tags: [Experience Cloud, Guest User, GraphQL, Security, LWC]
+series: november-2026-security-requirement-update
+seriesOrder: 1
+featured: true
+objective: 'Decide whether to turn on "Block GraphQL API for Guest Users", prove that nothing on your public sites depends on guest GraphQL, and roll the block out without surprises.'
+prerequisites:
+  - 'System Administrator access to a sandbox and to production'
+  - 'At least one Experience Cloud or Salesforce Site with a guest user'
+  - 'Optional but very useful: Event Monitoring (for the GraphQlQueryExecution event log)'
+outcome: 'Guest users can no longer reach the GraphQL API on any of your sites, every public page still works, and you have a tested rollback.'
+published: true
+---
+
+import Callout from '../../components/blog/Callout.astro';
+
+When Salesforce's November security email landed, I was given a task as a developer:
+**analyze the impact of "Control Unauthenticated Guest User Access To GraphQL API"** before
+we turn it on.
+
+The questions came quickly. *Why is it on in my sandbox and off in production? Will a
+Visualforce site break? How do I prove no guest is using GraphQL?* The docs answer some of
+that in two sentences. The rest you only learn by trying it.
+
+So I tried it. I built public sites in my own developer orgs (Aura and LWR), with custom
+components that call GraphQL as a guest. Then I flipped the switch on and off and watched
+what happened. I also called the site anonymously, the way an attacker would. This post is
+everything I found, in the order you'll need it.
+
+<Callout kind="neutral" label="TL;DR" icon="⚡">
+  <ul>
+    <li>The setting is in <strong>Setup → UI API Access Controls → Block GraphQL API for Guest Users</strong>. It takes effect <strong>immediately</strong>, with no site republish, and turning it off again is just as quick.</li>
+    <li>It only stops <strong>guest users calling GraphQL</strong>. Logged-in users, integrations, Apex and the rest of your site keep working.</li>
+    <li>If you have no custom code that uses <code>lightning/uiGraphQLApi</code> or <code>lightning/graphql</code> on a public page, turning it on is very low risk. That includes typical Visualforce sites.</li>
+    <li>Watch the metadata trap: in <code>Security.settings</code>, <code>enableGraphQLApiForGuestUsers = true</code> means <strong>blocked</strong>.</li>
+    <li>Blocking GraphQL is not the same as locking down guest access. Harden the guest profile and sharing too.</li>
+  </ul>
+</Callout>
+
+## Why this setting exists
+
+The [GraphQL API](https://developer.salesforce.com/docs/platform/graphql/guide/graphql-about.html)
+lets a client ask for exactly the records and fields it wants in a single request. On an
+Experience Cloud site, a Lightning Web Component uses it through the `lightning/uiGraphQLApi`
+(or newer `lightning/graphql`) wire adapter. The request travels over the site's own Aura
+endpoint (`/s/sfsites/aura`), the same endpoint every public page already talks to.
+
+A **guest user** is the identity Salesforce uses for anyone visiting a public page without
+logging in. Whatever the guest user can read, *anyone on the internet* can read.
+
+In 2025 and 2026, security researchers and attackers showed how far that goes. Using a
+modified version of the open-source *Aura Inspector* tool, attackers called GraphQL
+anonymously through public sites. They pulled records at scale, well past the roughly
+2,000-record ceiling of older techniques, and used the data in voice-phishing campaigns.
+[Obsidian Security's write-up](https://www.obsidiansecurity.com/blog/salesforce-graphql-guest-user-exploit-key-actions-to-take) is a good summary.
+
+The important point is that this was **not a Salesforce vulnerability**. GraphQL honored
+the guest user's permissions exactly. The problem was guest users with far more access
+than anyone realized. The new switch removes the easiest path to that over-exposed data.
+
+## Where the setting lives (and the naming trap)
+
+**Setup → Quick Find → "UI API Access Controls"** (older orgs may still label the page
+*API Access Controls*). Then use **Block GraphQL API for Guest Users**.
+
+The [release note](https://help.salesforce.com/s/articleView?id=release-notes.rn_api_graphql.htm&release=264&type=5)
+gives three rules:
+
+- **New orgs** are blocked by default.
+- **Existing orgs with guest GraphQL access since May 2026** stay allowed, so current
+  behavior doesn't change.
+- The feature **rolls out gradually**. Until it reaches your org, the setting has no effect.
+
+If you deploy settings with the Metadata API, read this twice:
+
+```xml
+<!-- force-app/main/default/settings/Security.settings-meta.xml -->
+<SecuritySettings xmlns="http://soap.sforce.com/2006/04/metadata">
+    <!-- true  = guest users are BLOCKED from GraphQL -->
+    <!-- false = guest users are ALLOWED -->
+    <enableGraphQLApiForGuestUsers>true</enableGraphQLApiForGuestUsers>
+</SecuritySettings>
+```
+
+The tag name says "enable", but `true` means **block**. If your pipeline holds a
+`Security.settings` file retrieved before you changed the setting, the next deployment can
+quietly undo your change. Retrieve it again after you flip the switch, and search your repos
+for `enableGraphQLApiForGuestUsers`.
+
+## Why is it on in my sandbox but off in production?
+
+This was the most common question by far. The short answer is that **it's usually the
+default doing its job, not a rollout glitch.**
+
+- Your production org had real guest GraphQL traffic since May 2026 (or looked like it
+  did), so Salesforce kept it **allowed** to avoid breaking anything.
+- A sandbox, especially one created or refreshed recently, rarely has guest traffic. It
+  gets the secure default and shows **blocked**.
+
+You can't tell from the Setup page *why* an org got its value, and it doesn't matter much.
+The useful question is: **does anything on my production sites actually need guest
+GraphQL today?** The rest of this post is about answering that. If your sandbox has been
+blocked for weeks and testers haven't complained, that is already one piece of evidence.
+
+## How I set up the test (repeat it in your sandbox)
+
+I wanted to see exactly what an anonymous visitor gets, so I gave a guest user access to
+**one** Account and then called GraphQL with no login. These are the exact steps.
+
+**Step 1: A public site.** I created an Aura Experience Cloud site called *TestPublic*
+(path `/testpublic`), activated it, and in **Experience Builder → Settings → General**
+turned on **Public can access the site**. This creates the site's guest user,
+*TestPublic Site Guest User*, and its profile, *TestPublic Profile*.
+
+**Step 2: Object access on the guest profile.** In **Experience Builder → Settings →
+General → Guest User Profile** (or **Setup → Profiles → TestPublic Profile**), under
+*Standard Object Permissions*, I gave **Accounts: Read** only. No Create, Edit or Delete.
+
+<figure>
+  <img
+    src="/images/guest-profile-account-object-permissions.png"
+    alt="Guest profile Standard Object Permissions with Read checked for Accounts and nothing else"
+    loading="lazy"
+  />
+  <figcaption>The guest profile can read Accounts and nothing more.</figcaption>
+</figure>
+
+**Step 3: Field access.** In the same profile, I opened **Field-Level Security → Account**
+and left read access on the Account fields. On purpose, this was far too broad: Account
+Number, Annual Revenue, Billing Address and more were all readable. This is the kind of
+over-sharing I wanted to make visible.
+
+<figure>
+  <img
+    src="/images/guest-profile-account-field-level-security.png"
+    alt="Account Field-Level Security for TestPublic Profile with Read Access checked on Account Name, Account Number, Account Owner, Annual Revenue, Billing Address and other fields"
+    loading="lazy"
+  />
+  <figcaption>Field-level security for the guest profile. Every checked field is readable by anyone on the internet.</figcaption>
+</figure>
+
+**Step 4: A guest sharing rule.** Object permissions alone don't show any records. Guest
+users always have **Private** access to records, and the only way to share a record with
+them is a guest sharing rule. In **Setup → Sharing Settings → Account Sharing Rules →
+New**, I picked the rule type **Guest user access, based on criteria**.
+
+<figure>
+  <img
+    src="/images/guest-sharing-rule-new-rule-type.png"
+    alt="New Account Sharing Rule page with Rule Type set to Guest user access, based on criteria, and Salesforce's warning that the rule grants access to guest users without login credentials"
+    loading="lazy"
+  />
+  <figcaption>Read Salesforce's yellow warning: matching records become readable by anyone, without logging in.</figcaption>
+</figure>
+
+I set the criteria to **Account Name equals Edge Communications**. I chose **TestPublic Site
+Guest User** under *Share with* and **Read Only** for access.
+
+<figure>
+  <img
+    src="/images/guest-sharing-rule-edge-communications.png"
+    alt="Guest sharing rule Edge Communications with criteria Account Name equals Edge Communications, shared with TestPublic Site Guest User, Read Only access"
+    loading="lazy"
+  />
+  <figcaption>The guest sharing rule I used: one Account, read only, for the TestPublic guest user.</figcaption>
+</figure>
+
+**Step 5: Confirm what the guest can see.** **Setup → Guest User Sharing Rule Access
+Report**, site *TestPublic*. It showed **1** accessible object, **1** record, **72**
+fields, and **17 fields with personal data**. For a single record, that is a lot.
+
+<figure>
+  <img
+    src="/images/guest-user-sharing-rule-access-report.png"
+    alt="Guest User Sharing Rule Access Report for site TestPublic showing 1 accessible object, 1 object with personal data, 72 accessible fields, 17 fields with personal data and 1 accessible record, all on Account"
+    loading="lazy"
+  />
+  <figcaption>The Guest User Sharing Rule Access Report is the fastest way to see what each site exposes.</figcaption>
+</figure>
+
+**Step 6: Call GraphQL with no login.** With the block **off**, I sent one anonymous
+request from Postman to the site's Aura endpoint. The full request is in the
+[self-check section](#check-your-own-site-in-30-seconds) below. It came back
+`200 OK` with `"state": "SUCCESS"` and the *Edge Communications* record: Id, Name,
+Industry and so on.
+
+**Step 7: Turn the block on and repeat.** The same request now returned `"state": "ERROR"`
+with `GUEST_INSUFFICIENT_ACCESS`.
+
+## What I tested, and what actually happened
+
+Beyond that Aura site, I also built an LWR site and custom components that use both
+GraphQL adapters. I called GraphQL every way I could find, with the block off and then on.
+
+| How GraphQL was called | Block **off** | Block **on** |
+| --- | --- | --- |
+| LWC with `lightning/uiGraphQLApi`, guest on a public page | ✅ Data returned | ❌ `403 GUEST_INSUFFICIENT_ACCESS`: "GraphQL is not enabled for guest users in this org" |
+| LWC with the newer `lightning/graphql` adapter, guest | ✅ Data returned | ❌ Generic "Internal error in GraphQL adapter occurred" (harder to diagnose!) |
+| **Anonymous raw POST** to `/s/sfsites/aura` (`executeGraphQL` action), no browser, no login | ✅ **Data returned** | ❌ `state: "ERROR"` with `GUEST_INSUFFICIENT_ACCESS` (HTTP status still 200) |
+| Same raw POST with a GraphQL **mutation** | Only mutations the guest has rights for exist in the schema | ❌ Blocked the same way |
+| REST `/services/data/vXX.X/graphql` on the site domain, no token | ❌ `API_DISABLED_FOR_ORG` | ❌ Same, so this path never worked for guests |
+| Logged-in internal user (REST or LWC) | ✅ Works | ✅ Works, unaffected |
+| Apex calling GraphQL as an internal/integration user | ✅ Works | ✅ Works, unaffected |
+| Guest LWC calling an `@AuraEnabled` Apex method | ✅ Works | ✅ Works, **this is your mitigation path** |
+| Aura components | No GraphQL adapter exists; Aura can only reach GraphQL by embedding an LWC that uses it | Same |
+
+Three things surprised me:
+
+1. **The change is instant.** No republish, no cache wait. The very next request was
+   blocked. Turning it back off was instant too, which makes rollback easy.
+2. **The newer adapter hides the reason.** If you use `lightning/graphql`, a blocked guest
+   sees a generic adapter error, not the helpful `GUEST_INSUFFICIENT_ACCESS`. Remember that
+   when someone reports "the component is broken" after you flip the switch.
+3. **An anonymous script doesn't need a browser at all.** With the block off, a 20-line
+   script got data without a session, a token, or even a valid framework ID. That is
+   exactly why the switch exists.
+
+## Check your own site in 30 seconds
+
+<Callout kind="symptom" label="Only on sites you own" icon="⚠️">
+  Run this only against your own org's sites, ideally a sandbox. Probing other people's
+  sites is unauthorized access, even when they're "public".
+</Callout>
+
+This is the same anonymous request from my lab. You can send it from Postman or from a
+terminal.
+
+**In Postman**
+
+1. Create a new request, method **POST**, URL
+   `https://YOUR-DOMAIN.my.site.com/YOUR-PREFIX/s/sfsites/aura`.
+2. Leave **Authorization** as *No Auth*. The whole point is that there is no login.
+3. Under **Body**, choose **x-www-form-urlencoded** and add three keys:
+
+| Key | Value |
+| --- | --- |
+| `message` | The GraphQL request (copy it from the block below) |
+| `aura.context` | `{"mode":"PROD","fwuid":"x","app":"siteforce:communityApp"}` |
+| `aura.token` | `null` |
+
+Value for `message`:
+
+```json
+{"actions":[{"id":"1;a","descriptor":"aura://RecordUiController/ACTION$executeGraphQL","callingDescriptor":"UNKNOWN","params":{"queryInput":{"operationName":"probe","query":"query probe { uiapi { query { Account(first: 1) { edges { node { Id Name { value } } } } } } }","variables":{}}}}]}
+```
+
+4. Click **Send**.
+
+<figure>
+  <img
+    src="/images/guest-graphql-postman-anonymous-aura-request.png"
+    alt="Postman POST to a site's /s/sfsites/aura endpoint with x-www-form-urlencoded keys message, aura.context and aura.token, returning 200 OK with state SUCCESS and an Account record named Edge Communications"
+    loading="lazy"
+  />
+  <figcaption>Block off: no login, no token, and the guest-shared Account comes straight back.</figcaption>
+</figure>
+
+**Or with curl.** Replace the domain and path prefix with your own:
+
+```bash
+curl -s 'https://YOUR-DOMAIN.my.site.com/YOUR-PREFIX/s/sfsites/aura' \
+  --data-urlencode 'message={"actions":[{"id":"1;a","descriptor":"aura://RecordUiController/ACTION$executeGraphQL","callingDescriptor":"UNKNOWN","params":{"queryInput":{"operationName":"probe","query":"query probe { uiapi { query { Account(first: 1) { edges { node { Id Name { value } } } } } } }","variables":{}}}}]}' \
+  --data-urlencode 'aura.context={"mode":"PROD","fwuid":"x","app":"siteforce:communityApp"}' \
+  --data-urlencode 'aura.token=null'
+```
+
+- `"state":"SUCCESS"` (with or without records) means **guest GraphQL is open**. Whether
+  records come back depends only on what your guest user can read.
+- `"state":"ERROR"` with `GUEST_INSUFFICIENT_ACCESS` means **the block is working**.
+
+## What blocking GraphQL does **not** protect you from
+
+This is the part people skip, and it matters most. The block closes **one door**. The
+guest user's access is still there, and other doors still use it:
+
+- **Apex.** Any `@AuraEnabled` method the guest profile can call still runs. A
+  `without sharing` class can return records the guest couldn't see otherwise.
+- **Other UI API and Aura actions** keep working for guests. Some can still describe your
+  objects and fields (metadata, not record data). That is a map for an attacker, not the
+  treasure.
+- **Files, public Chatter, self-registration and Flows** exposed to guests are separate
+  surfaces.
+
+So treat the switch as step one, then review what the guest user can actually reach.
+
+## Review guest access, in this order
+
+Go through these for **every site** (each site has its own guest user). For each item,
+answer three questions and write the answers down:
+
+1. **Which public page needs this?** Name the page and component.
+2. **Why must an anonymous visitor see it?** "Someone set it up years ago" is not a reason.
+3. **Is any of it sensitive?** Names, emails, phone numbers, addresses, revenue, account
+   numbers, internal IDs or notes.
+
+If you can't answer 1 and 2, remove the access. If the answer to 3 is yes, remove that
+field or record even if a page uses it, and redesign the page. Nothing sensitive should be
+readable without a login.
+
+| # | What to review | Where | What "good" looks like |
+| --- | --- | --- | --- |
+| 1 | **Which sites and guest users exist** | **Setup → All Sites**, or the SOQL in [List what's public](#4-list-whats-public) | Every active site has an owner and a reason to be public. Deactivate sites nobody uses. |
+| 2 | **What each guest can read** | **Setup → Guest User Sharing Rule Access Report**, pick each site, expand each object | Only the objects and records a public page shows. **Fields with personal data = 0**, or each one justified. |
+| 3 | **Guest sharing rules** | **Setup → Sharing Settings**, each object's sharing rules of type *Guest user access, based on criteria* | Narrow criteria (an exact value or a "Public" flag, never something like "Name not equal to blank"). **Read Only.** Shared with the right site's guest user. A Description that says why it exists. |
+| 4 | **Object permissions on the guest profile** | Guest profile → *Object Settings* / *Standard Object Permissions* | Read only, and only for objects that a public page shows. Create only when a public form really needs it (for example, Web-to-Case). Never Edit or Delete. |
+| 5 | **Field-level security** | Guest profile → *Field-Level Security* per object | Only the fields displayed on the page. In my lab, Annual Revenue, Billing Address and Account Number were all readable, which would be a real problem on a live site. |
+| 6 | **System permissions, Apex and Visualforce access** | Guest profile → *System Permissions*, *Apex Class Access*, *Visualforce Page Access* | **API Enabled off.** Only the Apex classes and pages the site uses. Guest-callable Apex is `with sharing`, returns explicit fields, and uses `WITH USER_MODE`. |
+| 7 | **Site-level settings** | Experience Builder → *Settings → General* and Administration (Workspaces) | "Allow guest users to access public APIs" (LWR) and public API/Chatter access for guests (Aura) off unless needed. Self-registration off if unused. Site user visibility off. No public files or public groups you can't explain. |
+| 8 | **The GraphQL block** | **Setup → UI API Access Controls** | On, once steps 1–7 and the usage checks below are done. |
+
+Why this order? Steps 1–3 tell you **what data is exposed** and to whom. Steps 4–6 decide
+**how much of each record** leaks. Step 7 closes the side doors. The GraphQL block comes
+last. It is the easiest change, but it only removes one way to reach data you should
+already have locked down.
+
+## Finding hidden guest GraphQL usage
+
+You want to be able to say "nothing needs this" with evidence, not hope. I use four
+checks, from strongest to weakest.
+
+### 1. The GraphQL event log (best evidence)
+
+If you have **Event Monitoring**, the `GraphQlQueryExecution` event type logs every GraphQL
+request, including the user type. Pull a few weeks of it and look for guests:
+
+```sql
+SELECT Id, EventType, LogDate, LogFileLength
+FROM EventLogFile
+WHERE EventType = 'GraphQlQueryExecution'
+ORDER BY LogDate DESC
+```
+
+Each log file covers **one day**. Download it (from Event Log File Browser, Workbench or
+the REST API) and look at the `USER_TYPE` column:
+
+- If no row has `USER_TYPE = Guest`, **no guest user called GraphQL that day.**
+- If none of the daily files for the last **30 days** has a Guest row, no guest GraphQL
+  call happened in the last 30 days. That is your evidence for the change ticket.
+
+Watch for two traps:
+
+- **Ghost guest rows.** Rows with an empty URI, client IP and request ID can come from
+  Salesforce's own Setup *Guest User Exposure* card, not from your site. Ignore those.
+- **`ApiTotalUsage` doesn't help here.** Guest GraphQL over the Aura endpoint doesn't show
+  up in it, so "no guest rows in API Total Usage" proves nothing.
+
+Without Event Monitoring (for example, in Developer Edition orgs), you only get one day of
+logs, so rely more on the code search below.
+
+### 2. Search your code in VS Code
+
+GraphQL on a public page comes from custom code, so check whether any of your components
+use it. You don't need any command-line tools for this.
+
+1. In VS Code with the **Salesforce Extension Pack**, run **SFDX: Create Project with
+   Manifest**, then **SFDX: Authorize an Org** and log in to the org (production or a fresh
+   sandbox).
+2. Open `manifest/package.xml` and replace its content with:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Package xmlns="http://soap.sforce.com/2006/04/metadata">
+    <types>
+        <members>*</members>
+        <name>LightningComponentBundle</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>AuraDefinitionBundle</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>ApexPage</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>ApexComponent</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>ApexClass</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>StaticResource</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>ExperienceBundle</name>
+    </types>
+    <types>
+        <members>*</members>
+        <name>DigitalExperienceBundle</name>
+    </types>
+    <version>68.0</version>
+</Package>
+```
+
+3. Right-click `package.xml` → **SFDX: Retrieve Source in Manifest from Org**.
+4. Open **Search in files** (`Cmd+Shift+F` on Mac, `Ctrl+Shift+F` on Windows) and search
+   for each keyword:
+
+| Keyword | What a match means |
+| --- | --- |
+| `lightning/uiGraphQLApi` | An LWC uses the GraphQL wire adapter |
+| `lightning/graphql` | An LWC uses the newer GraphQL adapter |
+| `executeGraphQL` | Custom JavaScript calling the GraphQL action directly |
+| `graphql` | Catches anything else, including static resources and Apex |
+
+<Callout kind="resolution" label="How to read the result" icon="✅">
+  <ul>
+    <li><strong>No matches:</strong> none of your custom components call GraphQL, so turning on the block won't break your code.</li>
+    <li><strong>Matches found:</strong> check whether that component is placed on a page of a <strong>public</strong> Experience Cloud site or a guest-accessible Visualforce page. If it isn't, you're fine, because logged-in users are not affected.</li>
+    <li><strong>It is on a public page:</strong> check whether that's intentional. If it is, move it to Apex (see <a href="#if-something-does-need-guest-graphql">below</a>) before you turn on the block. If it isn't, remove it from the public page.</li>
+  </ul>
+</Callout>
+
+To see whether a page is public, open the site in **Experience Builder**, select the page,
+and check **Page Properties → Page Access** (*Public* vs *Requires Login*). In the
+retrieved `ExperienceBundle` / `DigitalExperienceBundle` files, the same thing shows as
+`pageAccess` (`Public`, `RequiresLogin` or `UseParent`). If the **ExperienceBundle** retrieve
+comes back empty, enable *Experience Bundle Metadata API* in **Setup → Digital Experiences →
+Settings**.
+
+Managed packages are the blind spot. Their code usually can't be retrieved or searched.
+If a package puts components on your public pages, ask the vendor whether those components
+use GraphQL as the guest user.
+
+### Visualforce sites: do they use GraphQL?
+
+A Visualforce page has **no GraphQL adapter of its own**. A guest on a Visualforce page can
+reach GraphQL in only two ways:
+
+- **An LWC embedded with Lightning Out.** The page loads an Aura app, the app loads an LWC,
+  and the LWC uses a GraphQL adapter. The block **does** affect this.
+- **Page JavaScript calling the `/services/data/.../graphql` REST endpoint.** For a guest,
+  this already fails with `API_DISABLED_FOR_ORG` whether the block is on or off, as my lab
+  showed. The block changes nothing here.
+
+So the question becomes: *which Visualforce pages can a guest open, and do any of them embed
+an LWC that uses GraphQL?* Follow these steps in order.
+
+**Step 1. List every site that can serve Visualforce pages to guests.** Run this in the
+Developer Console Query Editor (or *SFDX: Execute SOQL Query* in VS Code):
+
+```sql
+SELECT Name, SiteType, UrlPathPrefix, GuestUser.Profile.Name
+FROM Site
+WHERE Status = 'Active' AND SiteType IN ('Visualforce', 'ChatterNetwork')
+```
+
+`Visualforce` rows are classic Salesforce Sites. `ChatterNetwork` rows are the Visualforce side
+of your **Experience Cloud** sites. Every Experience Cloud site has one, so Visualforce pages can
+be public there too. Note the guest profile name in the last column.
+
+**Step 2. List the Visualforce pages each guest profile can open.** In the UI it's
+**Setup → Sites** → your site → **Public Access Settings → Enabled Visualforce Page Access**.
+Or run this once per guest profile from Step 1:
+
+```sql
+SELECT Name, NamespacePrefix
+FROM ApexPage
+WHERE Id IN (
+  SELECT SetupEntityId FROM SetupEntityAccess
+  WHERE SetupEntityType = 'ApexPage'
+  AND Parent.Profile.Name = 'YOUR SITE Profile'
+)
+```
+
+Expect to see Salesforce's default pages here (`Exception`, `InMaintenance`, `CommunitiesLogin`,
+`CommunitiesSelfReg` and so on). They don't use GraphQL. Focus on your **custom** pages. This list is your scope: only these
+pages can run as the guest.
+
+**Step 3. Search those pages for Lightning Out.** In the VS Code project you retrieved
+[above](#2-search-your-code-in-vs-code), search in files for:
+
+| Keyword | What a match means |
+| --- | --- |
+| `apex:includeLightning` | The page loads Lightning Out |
+| `$Lightning.use` | The page starts an Aura app. Note the app name, for example `c:guestApp` |
+| `$Lightning.createComponent` | The page creates a component. Note the component name |
+| `lightning/uiGraphQLApi`, `lightning/graphql`, `executeGraphQL` | The page's own JavaScript or static resources touch GraphQL |
+
+If none of the custom pages from Step 2 match, **you're done: turning the block on has no
+effect on your Visualforce pages.**
+
+**Step 4. If a page uses Lightning Out, follow the chain to the LWC.**
+1. Open the Aura app named in `$Lightning.use` (`aura/guestApp/guestApp.app`).
+2. Check that it extends `ltng:outApp` and implements `ltng:allowGuestAccess`. Without
+   `ltng:allowGuestAccess`, guests can't load the app at all, so GraphQL is not a guest concern.
+3. Read its `<aura:dependency resource="..."/>` entries and the component named in
+   `$Lightning.createComponent`. Those are the LWCs that run on the page.
+4. Search those LWC folders for `lightning/uiGraphQLApi` and `lightning/graphql`.
+
+**Step 5. Confirm it in the browser.** Open the page's public URL (your site URL followed by
+`/PageName`) in a private window while logged out.
+In DevTools → Network, filter for `executeGraphQL`. Lightning Out sends GraphQL through an
+`/aura` request with `executeGraphQL` in its payload. No hit while you use every feature on the
+page means no guest GraphQL.
+
+**Step 6. Decide.**
+
+| What you found | What to do |
+| --- | --- |
+| No custom page in Step 2, or no Lightning Out match in Step 3 | Nothing. The block won't affect this site. |
+| Lightning Out, but the app lacks `ltng:allowGuestAccess` or the LWCs don't use GraphQL | Nothing. Note it in your impact analysis. |
+| A guest-loaded LWC uses GraphQL, **and that's intentional** | Move the data call to `@AuraEnabled` Apex ([see below](#if-something-does-need-guest-graphql)) before you turn the block on. |
+| A guest-loaded LWC uses GraphQL, **and it isn't intentional** | Remove page access from the guest profile, or remove the component from the page. |
+
+### 3. Watch the network in a browser
+
+Open each public page in a private window (logged out), open DevTools → Network, and
+filter for `executeGraphQL`. Any hit is a guest GraphQL call. Save a HAR file if you want
+a record.
+
+One false positive: `executeGraphQL` appears inside the framework's `app.js` on every Aura
+site. That's framework code, not a call. Only count **requests** whose URL or body
+contains it. For example, a HAR I reviewed had 62 requests and 7 Aura actions, all standard,
+and zero GraphQL calls.
+
+### 4. List what's public
+
+These queries show which sites and guest users exist, so nothing gets forgotten:
+
+```sql
+SELECT Id, Name, UrlPathPrefix, Status FROM Network
+SELECT Name, UrlPathPrefix, Status, SiteType, GuestUserId FROM Site WHERE Status = 'Active'
+SELECT Id, Name, Profile.Name FROM User WHERE UserType = 'Guest' AND IsActive = true
+```
+
+Every active guest user is a door. Each one needs the checks above.
+
+## The safe rollout plan
+
+1. **Inventory.** Run the queries above and list every live site, its guest profile, and
+   any custom LWC on public pages.
+2. **Look for usage.** Event log (if you have it), code search, and a browser pass over
+   every public page.
+3. **Sandbox first.** Turn the block on in a full or partial sandbox that has your site
+   code. Walk through every public page and flow logged out: search, forms, case/lead
+   creation, knowledge, store pages, chat or agent widgets.
+4. **Test the negative.** Run the curl check above and confirm `GUEST_INSUFFICIENT_ACCESS`.
+5. **Fix anything that broke** (see the next section) and retest.
+6. **Production.** Pick a quiet window, turn the block on, and repeat the logged-out
+   walkthrough straight away. It takes effect instantly, so you'll know within minutes.
+7. **Lock it in.** Retrieve `Security.settings` and commit it with
+   `enableGraphQLApiForGuestUsers` set to `true`, so no deployment flips it back.
+8. **Rollback**, if you ever need it, is the same checkbox. It's instant as well, but fix
+   the component rather than leaving guests open.
+
+## If something *does* need guest GraphQL
+
+Move that component off GraphQL and onto a small, tightly scoped Apex method. You keep
+control over exactly which records and fields go out, and the block stays on.
+
+```apex
+public with sharing class PublicAccountsController {
+    @AuraEnabled(cacheable=true)
+    public static List<Account> getPublicAccounts() {
+        // with sharing + USER_MODE: guest sharing rules and FLS still apply
+        return [
+            SELECT Id, Name, Industry
+            FROM Account
+            WITH USER_MODE
+            ORDER BY Name
+            LIMIT 50
+        ];
+    }
+}
+```
+
+```js
+// before: import { gql, graphql } from 'lightning/uiGraphQLApi';
+import { LightningElement, wire } from 'lwc';
+import getPublicAccounts from '@salesforce/apex/PublicAccountsController.getPublicAccounts';
+
+export default class PublicAccounts extends LightningElement {
+    @wire(getPublicAccounts) accounts;
+}
+```
+
+Then give the **guest profile** access to that Apex class, and nothing more. Keep
+guest-facing methods read-only where possible. If a guest must update a record, follow the
+guidelines' pattern: identify the record with an encrypted token, not a raw ID, and verify
+it in Apex before writing.
+
+## FAQ
+
+**Will turning it on break my Visualforce site?**
+Not unless that site's pages call GraphQL as the guest, which classic Visualforce pages
+essentially never do. The block only refuses GraphQL requests from guest users. Ordinary
+page loads, controllers and remote actions are unaffected. To prove it, follow the [Visualforce check](#visualforce-sites-do-they-use-graphql) above, then test in a sandbox.
+
+**How do I disable guest GraphQL without impacting existing functionality?**
+Prove there's no usage (event log + code search + browser pass), turn it on in a sandbox,
+test every public page logged out, then turn it on in production and test again. It's
+instant both ways, so the risk window is small.
+
+**What's the actual impact of turning it on?**
+Guest users calling GraphQL get an error. Custom LWCs using the GraphQL adapters on public
+pages show an error or no data. Nothing else changes: not logged-in users, not
+integrations, not Apex, and not standard Aura/LWR page loads.
+
+**Does it affect logged-in community (portal) users?**
+No. It targets the unauthenticated **guest** user only. Authenticated external users
+still use GraphQL under their own permissions.
+
+**Does it affect integrations or my internal users?**
+No. The internal REST endpoint `/services/data/vXX.X/graphql` with a valid token, and
+Apex code calling it, behaved the same with the block on or off.
+
+**Do I need to republish the site?**
+No. It applies immediately, to every site in the org.
+
+**Can I block it for one site but not another?**
+No, it's an org-wide setting. If one site truly needs guest data, serve it through a
+scoped Apex method (above) and keep the block on.
+
+**What about standard components, managed packages, Commerce, CMS or Knowledge?**
+I couldn't find a public list of standard features that rely on guest GraphQL. This is
+the honest gap, and why the sandbox walkthrough isn't optional. Pay extra attention to
+managed-package components on public pages, and ask the vendor.
+
+**We only see standard users in the GraphQL event logs. Are we safe to enable?**
+That's a strong signal. Complete it with a code search for the GraphQL adapters on
+guest-accessible pages, because a page nobody visited during the log window won't appear.
+
+**Is it mandatory? When?**
+The feature arrives in Winter '27 and rolls out gradually. New orgs are blocked by default.
+Some sources describe enforcement in Spring '27, and Salesforce's own wording has evolved,
+so check the
+[Platform Security Requirement Updates](https://help.salesforce.com/s/articleView?id=005461718&type=1)
+page. My advice: don't wait for a date. If nothing needs it, turn it on now.
+
+**Does blocking GraphQL make my guest user safe?**
+No. It removes the most efficient bulk-read path. The guest user's permissions are still
+reachable through Apex and other APIs, so finish the hardening checklist above.
+
+## Sources
+
+- [GraphQL API release note: Block unauthenticated guest user access (Winter '27)](https://help.salesforce.com/s/articleView?id=release-notes.rn_api_graphql.htm&release=264&type=5)
+- [Salesforce Platform Security Requirement Updates](https://help.salesforce.com/s/articleView?id=005461718&type=1)
+- [Salesforce Developers: Guest user security guidelines](https://developer.salesforce.com/docs/platform/communities-dev/guide/communities-dev-security-guest-user-guidelines.html)
+- [GraphQL API Developer Guide](https://developer.salesforce.com/docs/platform/graphql/guide/graphql-about.html)
+- [Salesforce Ben: Salesforce's latest security requirement changes and how admins can prepare](https://www.salesforceben.com/salesforces-latest-security-requirement-changes-how-admins-can-prepare/)
+- [Obsidian Security: Salesforce GraphQL guest user exploit, key actions to take](https://www.obsidiansecurity.com/blog/salesforce-graphql-guest-user-exploit-key-actions-to-take)

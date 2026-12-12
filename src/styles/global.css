@@ -362,6 +362,10 @@ button,
   background: var(--bg-subtle);
   font-weight: 640;
 }
+/* Long unbroken code in a table cell must wrap, not widen the table into the sidebar. */
+.prose td code {
+  overflow-wrap: anywhere;
+}
 
 /*
  * Pagefind UI theme bridge — map Pagefind's CSS variables to our tokens so the

@@ -12,7 +12,6 @@ import Container from '../../components/ui/Container.astro';
 import Badge from '../../components/blog/Badge.astro';
 import { getPublishedSolutions } from '../../lib/portfolio';
 import { statusBadge, actionLinks } from '../../lib/solution';
-import '../../styles/prism.css';
 
 export async function getStaticPaths() {
   const solutions = await getPublishedSolutions();

@@ -1,0 +1,77 @@
+---
+title: "November 2026 Salesforce Security Requirement Update, explained"
+description: "Salesforce's November 2026 email lists five security changes. One part per change: what it does, who is affected, how to check your org, and what to do before the dates."
+tags: [Security, Identity, Experience Cloud, Release Updates]
+order: 5
+upcoming:
+  - "Direct login blocked for SSO users who haven't registered MFA"
+  - "The new Single Sign-On Required permission and the automatic migration"
+  - "SOAP API login(): new requirements and the Summer '27 retirement"
+  - "Guest user personal information masking (Independent Guest Field Masking)"
+published: true
+---
+
+In November 2026, Salesforce sent admins an email with the subject
+**"November Salesforce Platform Security Requirement Update"**. It lists five separate
+changes, each with its own dates, and each one can break something if you ignore it.
+
+When a change like this lands, someone has to analyze the impact, and the same questions
+come up every time: *Am I affected? Where is the setting? What breaks if I turn it on? How
+do I prove nothing depends on it?* This series answers those questions, **one change per part**,
+so you can jump to the one that matters for your org.
+
+## The five changes at a glance
+
+| # | Change | Area | Key dates (sandbox / production) | Who should care |
+| --- | --- | --- | --- | --- |
+| 1 | Direct login blocked for SSO users who haven't registered MFA | Identity | Available Dec 1 / Dec 9, 2026 · Enforced Jan 7–18 / Feb 4–20, 2027 | Orgs where internal users sign in with SSO but also have a Salesforce password |
+| 2 | New **Single Sign-On Required** permission + automatic legacy migration | Identity | Available Nov 9 / Nov 13, 2026 · Auto-migration Jan 7–18 / Feb 4–20, 2027 | Orgs using "Disable login with Salesforce credentials" with *Is Single Sign-On Enabled* users |
+| 3 | SOAP API `login()` security requirements + Summer '27 retirement (API 31.0–64.0) | Integration | Use Any API Auth required from Dec 1, 2026 · Security token for broad IP ranges from Dec 15, 2026 / Jan 31, 2027 | Middleware, ISV apps, scripts and rarely run jobs that still log in with username + password over SOAP |
+| 4 | Guest user personal information masking | Experience Cloud | Available Winter '27 · Enforced Spring '27 | Any LWR, Aura or Visualforce site with a guest user |
+| 5 | **Block GraphQL API for Guest Users** | Experience Cloud | Winter '27, rolling out gradually | Any public site, and especially custom LWCs that use GraphQL |
+
+> Dates come from the email and Salesforce's
+> [Platform Security Requirement Updates](https://help.salesforce.com/s/articleView?id=005461718&type=1)
+> page. Salesforce has moved some of these dates before, so check that page's change log
+> before you plan around them.
+
+## A one-paragraph summary of each
+
+**1. SSO users without MFA.** Today, an SSO user who also has a Salesforce password can
+log in directly and register MFA on the spot. That means a stolen password is enough for
+an attacker to register *their own* MFA method. After enforcement, that first-time
+registration through a direct login is blocked. Have every SSO user who might ever need a
+direct login (admins during an SSO outage, for example) register MFA or a passkey now.
+[Knowledge article](https://help.salesforce.com/s/articleView?id=005465526&type=1).
+
+**2. Single Sign-On Required.** The old two-part setup (the *Is Single Sign-On Enabled*
+permission plus the org-wide *Disable login with Salesforce credentials* setting) becomes
+one permission: **Single Sign-On Required**. Salesforce migrates qualifying orgs
+automatically. Note which users hold the old permission, then confirm after the migration
+that they can sign in with SSO and can't sign in directly.
+[Knowledge article](https://help.salesforce.com/s/articleView?id=005461455&type=1).
+
+**3. SOAP `login()`.** Username + password login over SOAP is being retired. Before that,
+users need the *Use Any API Auth* permission. A security token is also required when a
+user logs in from a very broad trusted IP range. Find who still uses it with
+`SELECT Id, LoginType FROM LoginHistory WHERE LoginSubType LIKE '%SOAP%'`, then move those
+integrations to an External Client App with OAuth 2.0.
+[Knowledge article](https://help.salesforce.com/s/articleView?id=005132110&type=1).
+
+**4. Guest PII masking.** Guest users get their own personal-information rules, separate
+from authenticated users, and nearly all User fields are masked for guests by default.
+Custom components on public pages that display User data (owner names, emails and so on)
+can start showing blanks. Test every public page as the guest user in a sandbox first.
+[Release note](https://help.salesforce.com/s/articleView?id=release-notes.rn_experiences_conceal_pii_guests.htm&release=264&type=5).
+
+**5. Guest GraphQL.** A new switch blocks unauthenticated guest users from the GraphQL
+API. New orgs get it blocked by default. Existing orgs that had guest GraphQL traffic
+since May 2026 were left allowed so that nothing broke. **It can directly affect what
+public pages show, so it is the first part I've written in full.** It includes lab tests on
+real sites, how to find hidden usage, and a safe rollout plan.
+
+## How to use this series
+
+Start with the change whose date is closest for your org. Each part follows the same
+pattern: **what changes → am I affected → how to check → what to do → FAQ**, so you can
+take it straight into a change ticket.

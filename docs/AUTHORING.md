@@ -220,6 +220,10 @@ No servers, no database, no manual deploy. Just a file.
 - **Dates are `YYYY-MM-DD`.**
 - **Don't change `type`** in a blog template — it selects which callouts render.
 - **Lists** (tags, prerequisites) use `[a, b]` or one `- item` per line.
+- **Code blocks:** just write a normal ```` ``` ```` fence and **always give it a language**
+  (```` ```soql ````, ```` ```json ````, ```` ```bash ````, or ```` ```text ```` for plain values).
+  Every code block on the site automatically gets the toolbar, language label and copy
+  button. Don't add your own copy buttons or HTML.
 - If a build ever fails, the commit's checks will show the exact file + line — usually a
   missing required field or a stray colon. See `docs/TROUBLESHOOTING.md`.
 
